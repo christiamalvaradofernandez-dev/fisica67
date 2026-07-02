@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>STICK WAR: CYBER LEGACY</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050508;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        #game-ui {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 10px;
+            background: rgba(15, 15, 25, 0.9);
+            padding: 10px 20px;
+            border-radius: 8px;
+            border: 1px solid #00ffcc;
+            box-shadow: 0 0 15px rgba(0, 255, 204, 0.2);
+            width: 800px;
+            justify-content: space-between;
+            align-items: center;
+            box-sizing: border-box;
+        }
+
+        .stat {
+            font-size: 1.1rem;
+            font-weight: bold;
+            color: #00ffcc;
+            text-shadow: 0 0 5px #00ffcc;
+        }
+
+        .btn-panel {
+            display: flex;
+            gap: 10px;
+        }
+
+        button {
+            background: transparent;
+            color: #fff;
+            border: 2px solid #ff007f;
+            padding: 8px 15px;
+            font-family: 'Courier New', Courier, monospace;
+            font-weight: bold;
+            cursor: pointer;
+            border-radius: 4px;
+            transition: 0.2s;
+            box-shadow: 0 0 8px rgba(255, 0, 127, 0.2);
+        }
+
+        button:hover:not(:disabled) {
+            background: #ff007f;
+            color: #000;
+            box-shadow: 0 0 15px #ff007f;
+        }
+
+        button:disabled {
+            border-color: #444;
+            color: #444;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        /* Contenedor del Canvas con brillo */
+        #canvas-container {
+            position: relative;
+            border: 3px solid #00ffcc;
+            border-radius: 10px;
+            box-shadow: 0 0 30px rgba(0, 255, 204, 0.4);
+            background: #000;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(5, 5, 8, 0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            border-radius: 8px;
+            z-index: 10;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-ui">
+        <div class="stat">ORO: <span id="gold-txt">$500</span></div>
+        <div class="btn-panel">
+            <button id="spawn-miner" onclick="spawnUnit('miner')">RECLUTAR MINERO ($150)</button>
+            <button id="spawn-sword" onclick="spawnUnit('sword')">ESPADACHÍN ($250)</button>
+            <button id="spawn-archer" onclick="spawnUnit('archer')">ARQUERO ($350)</button>
+        </div>
+        <div class="stat" style="color: #ff007f; text-shadow: 0 0 5px #ff007f;">POBLACIÓN: <span id="pop-txt">0/20</span></div>
+    </div>
+
+    <div id="canvas-container">
+        <canvas id="gameCanvas" width="800" height="400"></canvas>
+        
+        <div id="game-over-screen" class="hidden">
+            <h1 id="end-title" style="font-size: 3rem; text-shadow: 0 0 15px #ff007f;">VICTORIA</h1>
+            <p id="end-sub">// Núcleo de batalla estabilizado.</p>
+            <button onclick="restartGame()" style="border-color:#00ffcc; color:#00ffcc; font-size:1.2rem; padding:12px 25px;">VOLVER A DESPLEGAR</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Configuración y variables globales del estado
+        let gold = 500;
+        let maxPopulation = 20;
+        let gameActive = true;
+
+        let allies = [];
+        let enemies = [];
+        let projectils = [];
+        let particles = [];
+
+        // Costos de unidades
+        const COSTS = { miner: 150, sword: 250, archer: 350 };
+
+        // Estructuras de las bases (Estatutos de Vida)
+        let playerBase = { x: 50, y: 300, hp: 2000, maxHp: 2000, r: 45 };
+        let enemyBase = { x: 750, y: 300, hp: 2000, maxHp: 2000, r: 45 };
+
+        // Mina de oro estática en el mapa
+        let goldMine = { x: 160, y: 320, r: 25, reserves: 99999 };
+
+        // --- CLASE MOTOR DE UNIDADES (POO) ---
+        class Unit {
+            constructor(type, team) {
+                this.type = type; // 'miner', 'sword', 'archer'
+                this.team = team; // 'player', 'enemy'
+                this.r = 14; // Radio del cuerpo
+                this.hp = type === 'sword' ? 150 : (type === 'archer' ? 90 : 80);
+                this.maxHp = this.hp;
+                this.speed = type === 'miner' ? 1.2 : (type === 'sword' ? 1.8 : 1.5);
+                this.range = type === 'archer' ? 180 : 30;
+                this.damage = type === 'sword' ? 12 : (type === 'archer' ? 15 : 2);
+                this.attackCooldown = 0;
+                
+                // Posición inicial según bando
+                this.x = team === 'player' ? playerBase.x + 20 : enemyBase.x - 20;
+                this.y = 330 + (Math.random() * 20 - 10); // Variación en el eje Y para profundidad
+                this.target = null;
+                this.state = 'walk'; // 'walk', 'attack', 'mine', 'return'
+            }
+
+            update() {
+                if (this.attackCooldown > 0) this.attackCooldown--;
+
+                if (this.type === 'miner' && this.team === 'player') {
+                    this.handleMiningLogic();
+                    return;
+                }
+
+                // Lógica de Combate y Avance
+                let targetsPool = this.team === 'player' ? enemies : allies;
+                let opponentBase = this.team === 'player' ? enemyBase : playerBase;
+
+                // Buscar enemigo más cercano
+                this.target = null;
+                let closestDist = Infinity;
+                for (let opp of targetsPool) {
+                    let d = Math.abs(opp.x - this.x);
+                    if (d < closestDist) {
+                        closestDist = d;
+                        this.target = opp;
+                    }
+                }
+
+                // Si no hay enemigos vivos en campo, apuntar a la base enemiga
+                if (!this.target) {
+                    let distToBase = Math.abs(opponentBase.x - this.x);
+                    if (distToBase <= this.range + opponentBase.r) {
+                        this.state = 'attack';
+                        if (this.attackCooldown === 0) {
+                            opponentBase.hp -= this.damage;
+                            this.attackCooldown = 60; // 1 ataque por segundo aprox
+                            createParticles(opponentBase.x, opponentBase.y, this.team === 'player' ? '#ff007f' : '#00ffcc');
+                        }
+                    } else {
+                        this.state = 'walk';
+                        this.moveForward();
+                    }
+                } else {
+                    // Si hay un soldado enemigo cerca
+                    let distToTarget = Math.abs(this.target.x - this.x);
+                    if (distToTarget <= this.range) {
+                        this.state = 'attack';
+                        if (this.attackCooldown === 0) {
+                            if (this.type === 'archer') {
+                                // Lanzar flecha de plasma
+                                projectils.push({
+                                    x: this.x, y: this.y - 15,
+                                    targetX: this.target.x, targetY: this.target.y - 15,
+                                    speed: 5, damage: this.damage, team: this.team
+                                });
+                            } else {
+                                // Daño cuerpo a cuerpo inmediato
+                                this.target.hp -= this.damage;
+                                createParticles(this.target.x, this.target.y, '#ffffff');
+                            }
+                            this.attackCooldown = 50;
+                        }
+                    } else {
+                        this.state = 'walk';
+                        this.moveForward();
+                    }
+                }
+            }
+
+            moveForward() {
+                if (this.team === 'player') this.x += this.speed;
+                else this.x -= this.speed;
+            }
+
+            handleMiningLogic() {
+                // Minero inteligente de tu bando
+                if (this.state === 'walk') {
+                    let d = Math.abs(goldMine.x - this.x);
+                    if (d < 15) {
+                        this.state = 'mine';
+                        this.attackCooldown = 120; // Tiempo minando
+                    } else {
+                        this.x += this.speed;
+                    }
+                } else if (this.state === 'mine') {
+                    if (this.attackCooldown === 0) {
+                        this.state = 'return';
+                    }
+                } else if (this.state === 'return') {
+                    let d = Math.abs(playerBase.x - this.x);
+                    if (d < 20) {
+                        gold += 75; // Oro depositado con éxito
+                        document.getElementById('gold-txt').textContent = `$${gold}`;
+                        this.state = 'walk';
+                    } else {
+                        this.x -= this.speed;
+                    }
+                }
+            }
+
+            draw() {
+                ctx.save();
+                // Dibujar silueta estilizada tipo neon cybertick
+                let color = this.team === 'player' ? '#00ffcc' : '#ff007f';
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = color;
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 3;
+
+                // Cabeza
+                ctx.beginPath();
+                ctx.arc(this.x, this.y - 30, 7, 0, Math.PI * 2);
+                ctx.stroke();
+
+                // Cuerpo/Tronco
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 23);
+                ctx.lineTo(this.x, this.y - 10);
+                ctx.stroke();
+
+                // Extremidades básicas (Pies flotantes de combate)
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 10);
+                ctx.lineTo(this.x - 5, this.y);
+                ctx.moveTo(this.x, this.y - 10);
+                ctx.lineTo(this.x + 5, this.y);
+                ctx.stroke();
+
+                // Armas visibles según tipo
+                ctx.strokeStyle = '#fff';
+                if (this.type === 'sword') {
+                    ctx.beginPath();
+                    ctx.moveTo(this.x + (this.team === 'player' ? 2 : -2), this.y - 18);
+                    ctx.lineTo(this.x + (this.team === 'player' ? 14 : -14), this.y - 25);
+                    ctx.stroke();
+                } else if (this.type === 'archer') {
+                    ctx.strokeStyle = '#ffcc00';
+                    ctx.beginPath();
+                    ctx.arc(this.x + (this.team === 'player' ? 5 : -5), this.y - 18, 6, -Math.PI/2, Math.PI/2, this.team !== 'player');
+                    ctx.stroke();
+                } else if (this.type === 'miner') {
+                    ctx.strokeStyle = '#aa88ff';
+                    ctx.beginPath();
+                    ctx.moveTo(this.x + 4, this.y - 15);
+                    ctx.lineTo(this.x + 10, this.y - 28);
+                    ctx.stroke();
+                }
+
+                // Barra de vida pequeña sobre la cabeza
+                let hpBarW = 24;
+                let currentHpW = (this.hp / this.maxHp) * hpBarW;
+                ctx.fillStyle = 'rgba(255,255,255,0.2)';
+                ctx.fillRect(this.x - hpBarW/2, this.y - 45, hpBarW, 3);
+                ctx.fillStyle = this.team === 'player' ? '#00ffcc' : '#ff007f';
+                ctx.fillRect(this.x - hpBarW/2, this.y - 45, currentHpW, 3);
+
+                ctx.restore();
+            }
+        }
+
+        // --- SISTEMA DE EFECTOS DE PARTÍCULAS ---
+        function createParticles(x, y, color) {
+            for (let i = 0; i < 5; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 4,
+                    vy: (Math.random() - 0.5) * 4,
+                    alpha: 1, color: color
+                });
+            }
+        }
+
+        // --- RECLUTAR UNIDADES JUGADOR ---
+        function spawnUnit(type) {
+            if (!gameActive) return;
+            if (gold >= COSTS[type] && allies.length < maxPopulation) {
+                gold -= COSTS[type];
+                document.getElementById('gold-txt').textContent = `$${gold}`;
+                allies.push(new Unit(type, 'player'));
+                document.getElementById('pop-txt').textContent = `${allies.length}/20`;
+            }
+        }
+
+        // --- IA ENEMIGA AUTOMATIZADA (PROGRESIVA) ---
+        let enemySpawnTimer = 0;
+        function handleEnemyAI() {
+            enemySpawnTimer++;
+            if (enemySpawnTimer > 180) { // Cada 3 segundos intenta lanzar tropas
+                enemySpawnTimer = 0;
+                let rand = Math.random();
+                let enemyType = rand > 0.4 ? 'sword' : 'archer'; // La IA recluta espadachines y arqueros
+                enemies.push(new Unit(enemyType, 'enemy'));
+            }
+        }
+
+        // --- BUCLE PRINCIPAL DE RENDERIZADO Y FÍSICAS (60 FPS) ---
+        function gameLoop() {
+            if (!gameActive) return;
+
+            // 1. Limpieza de pantalla con rastro suave
+            ctx.fillStyle = 'rgba(5, 5, 8, 0.3)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 2. Dibujar Escenario de Fondo Lineal
+            ctx.strokeStyle = '#141622';
+            ctx.lineWidth = 1;
+            for(let i=0; i<canvas.width; i+=40) {
+                ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke();
+            }
+
+            // Piso
+            ctx.strokeStyle = '#00ffcc';
+            ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(0, 340); ctx.lineTo(canvas.width, 340); ctx.stroke();
+
+            // 3. Dibujar Mina de Oro
+            ctx.save();
+            ctx.shadowBlur = 15; ctx.shadowColor = '#ffcc00';
+            ctx.fillStyle = '#ffcc00';
+            ctx.beginPath(); ctx.arc(goldMine.x, goldMine.y + 15, goldMine.r, 0, Math.PI, true); ctx.fill();
+            ctx.restore();
+
+            // 4. Dibujar Bases Estatales
+            // Base Jugador (Neon Azul)
+            ctx.save();
+            ctx.shadowBlur = 20; ctx.shadowColor = '#00ffcc';
+            ctx.fillStyle = 'rgba(0, 255, 204, 0.1)';
+            ctx.strokeStyle = '#00ffcc';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(playerBase.x, playerBase.y, playerBase.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            // Barra base aliada
+            ctx.fillStyle = '#00ffcc';
+            ctx.fillRect(playerBase.x - 40, playerBase.y - 65, (playerBase.hp / playerBase.maxHp) * 80, 6);
+            ctx.restore();
+
+            // Base Enemiga (Neon Fucsia)
+            ctx.save();
+            ctx.shadowBlur = 20; ctx.shadowColor = '#ff007f';
+            ctx.fillStyle = 'rgba(255, 0, 127, 0.1)';
+            ctx.strokeStyle = '#ff007f';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(enemyBase.x, enemyBase.y, enemyBase.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            // Barra base enemiga
+            ctx.fillStyle = '#ff007f';
+            ctx.fillRect(enemyBase.x - 40, enemyBase.y - 65, (enemyBase.hp / enemyBase.maxHp) * 80, 6);
+            ctx.restore();
+
+            // 5. Procesar e Invocaciones de IA Enemiga
+            handleEnemyAI();
+
+            // 6. Actualizar y Dibujar Tropas Aliadas
+            allies = allies.filter(u => u.hp > 0);
+            document.getElementById('pop-txt').textContent = `${allies.length}/20`;
+            for (let ally of allies) {
+                ally.update();
+                ally.draw();
+            }
+
+            // 7. Actualizar y Dibujar Tropas Enemigas
+            enemies = enemies.filter(e => e.hp > 0);
+            for (let enemy of enemies) {
+                enemy.update();
+                enemy.draw();
+            }
+
+            // 8. Actualizar Proyectiles de Plasma (Flechas)
+            for (let i = projectils.length - 1; i >= 0; i--) {
+                let p = projectils[i];
+                let dx = p.targetX - p.x;
+                let dy = p.targetY - p.y;
+                let dist = Math.sqrt(dx*dx + dy*dy);
+
+                if (dist < 8) {
+                    // Impacto del proyectil
+                    let targetPool = p.team === 'player' ? enemies : allies;
+                    // Aplicar daño al primero que esté cerca de la coordenada destino
+                    if (targetPool.length > 0) targetPool[0].hp -= p.damage;
+                    createParticles(p.x, p.y, '#ffcc00');
+                    projectils.splice(i, 1);
+                } else {
+                    p.x += (dx / dist) * p.speed;
+                    p.y += (dy / dist) * p.speed;
+
+                    ctx.fillStyle = '#ffcc00';
+                    ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI*2); ctx.fill();
+                }
+            }
+
+            // 9. Manejar Partículas de Impacto
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let pt = particles[i];
+                pt.x += pt.vx; pt.y += pt.vy;
+                pt.alpha -= 0.03;
+                if (pt.alpha <= 0) particles.splice(i, 1);
+                else {
+                    ctx.fillStyle = pt.color;
+                    ctx.globalAlpha = pt.alpha;
+                    ctx.fillRect(pt.x, pt.y, 3, 3);
+                    ctx.globalAlpha = 1.0;
+                }
+            }
+
+            // 10. Validar Condiciones de Fin de Juego
+            if (playerBase.hp <= 0) endGameSystem(false);
+            if (enemyBase.hp <= 0) endGameSystem(true);
+
+            // Validaciones HUD botones disponibles
+            document.getElementById('spawn-miner').disabled = (gold < COSTS.miner || allies.length >= maxPopulation);
+            document.getElementById('spawn-sword').disabled = (gold < COSTS.sword || allies.length >= maxPopulation);
+            document.getElementById('spawn-archer').disabled = (gold < COSTS.archer || allies.length >= maxPopulation);
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // --- FINALIZACIÓN ---
+        function endGameSystem(isVictory) {
+            gameActive = false;
+            const screen = document.getElementById('game-over-screen');
+            const title = document.getElementById('end-title');
+            const sub = document.getElementById('end-sub');
+            
+            screen.classList.remove('hidden');
+            if (isVictory) {
+                title.textContent = "¡VICTORIA EN EL CAMPO!";
+                title.style.textShadow = "0 0 15px #00ffcc";
+                sub.textContent = "// Has destruido la torre del nodo enemigo.";
+            } else {
+                title.textContent = "SISTEMA CAÍDO";
+                title.style.textShadow = "0 0 15px #ff007f";
+                sub.textContent = "// Tu base central ha colapsado ante la invasión.";
+            }
+        }
+
+        function restartGame() {
+            gold = 500;
+            allies = [];
+            enemies = [];
+            projectils = [];
+            particles = [];
+            playerBase.hp = playerBase.maxHp;
+            enemyBase.hp = enemyBase.maxHp;
+            gameActive = true;
+            document.getElementById('game-over-screen').classList.add('hidden');
+            document.getElementById('gold-txt').textContent = `$${gold}`;
+            gameLoop();
+        }
+
+        // Encender motor gráfico por primera vez
+        gameLoop();
+    </script>
+</body>
+</html>
